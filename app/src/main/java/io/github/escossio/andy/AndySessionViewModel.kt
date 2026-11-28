@@ -99,9 +99,9 @@ class AndySessionViewModel private constructor(
         bootstrapClient = AttentionRouterDeviceBootstrapClient(
             apiBaseUrl,
         ),
-        sessionClient = AttentionRouterClientSessionClient(
-            apiBaseUrl,
-        ),
+        sessionClient = if (BuildConfig.MEMORY_LAB)
+            io.github.escossio.andy.sdk.clientapi.labClientSessionClient(apiBaseUrl)
+            else AttentionRouterClientSessionClient(apiBaseUrl),
         locationClient = AttentionRouterClientLocationClient(
             apiBaseUrl,
         ),

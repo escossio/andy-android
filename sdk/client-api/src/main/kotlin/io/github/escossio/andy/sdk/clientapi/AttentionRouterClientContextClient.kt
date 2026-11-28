@@ -52,6 +52,11 @@ internal fun contextHttp(base: OkHttpClient = OkHttpClient()): OkHttpClient = ba
     .connectTimeout(5, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
     .followRedirects(false).followSslRedirects(false).build()
 
+/** Reuse session contracts while also refusing redirects during experimental issuance. */
+fun labClientSessionClient(baseUrl: String): ClientSessionClient = AttentionRouterClientSessionClient(
+    baseUrl, OkHttpClientSessionTransport(baseUrl, contextHttp()),
+)
+
 class AttentionRouterClientContextClient internal constructor(baseUrl: String, http: OkHttpClient) : ClientContextClient {
     constructor(baseUrl: String) : this(baseUrl, OkHttpClient())
     private val root = contextRoot(baseUrl)
