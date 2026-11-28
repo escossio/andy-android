@@ -224,6 +224,9 @@ private fun AndyBootstrap(
                     ContextQueryPanel(
                         answer = memoryState.answer, busy = memoryState.busy,
                         error = memoryState.error, enabled = memoryCoordinator != null,
+                        authorizing = memoryState.authorizing,
+                        consentGranted = memoryState.consentExpiresAt?.let { java.time.Instant.now().isBefore(it) } == true,
+                        onAuthorize = if (BuildConfig.MEMORY_LAB) null else ({ memoryCoordinator?.authorizeLatest() }),
                         onAsk = { memoryCoordinator?.submit(it) },
                     )
                     if (!BuildConfig.MEMORY_LAB) CommandPanel(

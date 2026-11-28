@@ -67,6 +67,8 @@ class AndySessionViewModel private constructor(
         )?.let {
             io.github.escossio.andy.sdk.clientapi.OwnerMemoryConfiguration.resolve(it.endpoint, it.scopeRef)
         }
+    } else if (BuildConfig.MEMORY_SCOPE_REF.isBlank()) {
+        io.github.escossio.andy.sdk.clientapi.OwnerMemoryConfiguration.forConsent(BuildConfig.ATTENTION_ROUTER_BASE_URL)
     } else io.github.escossio.andy.sdk.clientapi.OwnerMemoryConfiguration.resolve(
         BuildConfig.ATTENTION_ROUTER_BASE_URL, BuildConfig.MEMORY_SCOPE_REF,
     )

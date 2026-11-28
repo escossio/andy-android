@@ -143,4 +143,124 @@ class ContextQueryCoordinatorTest {
             }
         } finally { work.cancel() }
     }
+
+    @Test fun explicitAuthorizationThenQueryUsesOnlySelectedSource() = runBlocking {
+        val work = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var enrolled = 0
+            var grants = 0
+            var queries = 0
+            val credential = session()
+            val source = MemorySourceScope(scopeRef, "synthetic-new-message")
+            val api = object : ClientContextClient {
+                override suspend fun enrollLatest(session: ClientSessionCredential): MemorySourceScope {
+                    assertSame(credential, session); enrolled++; return source
+                }
+                override suspend fun grant(session: ClientSessionCredential, received: MemorySourceScope, decisionRef: String, expiresAt: Instant) {
+                    assertSame(credential, session); assertEquals(source, received)
+                    assertTrue(decisionRef.startsWith("andy-owner-text:"))
+                    assertTrue(expiresAt.isAfter(Instant.now()) && !expiresAt.isAfter(Instant.now().plusSeconds(900)))
+                    grants++
+                }
+                override suspend fun query(session: ClientSessionCredential, receivedScope: String, question: String): MemoryAnswer {
+                    assertSame(credential, session); assertEquals(scopeRef, receivedScope); queries++; return answer()
+                }
+            }
+            val coordinator = ContextQueryCoordinator(api, "", { credential }, work)
+            assertEquals(0, enrolled)
+            coordinator.authorizeLatest()
+            assertEquals(1, enrolled); assertEquals(1, grants); assertEquals(0, queries)
+            assertNotNull(coordinator.state.value.consentExpiresAt)
+            coordinator.submit("Synthetic new message question")
+            assertEquals(1, queries)
+            assertEquals(answer(), coordinator.state.value.answer)
+        } finally { work.cancel() }
+    }
+
+    @Test fun latestSourceRefusalDoesNotGrantOrSelectOlderSource() = runBlocking {
+        val work = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var grants = 0
+            var queries = 0
+            val api = object : ClientContextClient {
+                override suspend fun enrollLatest(session: ClientSessionCredential): MemorySourceScope = throw ContextQueryRejected(409)
+                override suspend fun grant(session: ClientSessionCredential, source: MemorySourceScope, decisionRef: String, expiresAt: Instant) { grants++ }
+                override suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer { queries++; return answer() }
+            }
+            val coordinator = ContextQueryCoordinator(api, "", { session() }, work)
+            coordinator.authorizeLatest()
+            assertNotNull(coordinator.state.value.error)
+            assertNull(coordinator.state.value.consentExpiresAt)
+            coordinator.submit("Synthetic question")
+            assertEquals(0, grants); assertEquals(0, queries)
+        } finally { work.cancel() }
+    }
+
+    @Test fun changedSessionBetweenEnrollmentAndGrantPreventsDecision() = runBlocking {
+        val work = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var credential = session()
+            var grants = 0
+            val api = object : ClientContextClient {
+                override suspend fun enrollLatest(session: ClientSessionCredential): MemorySourceScope {
+                    credential = this@ContextQueryCoordinatorTest.session(id = 'x')
+                    return MemorySourceScope(scopeRef, "synthetic-new-message")
+                }
+                override suspend fun grant(session: ClientSessionCredential, source: MemorySourceScope, decisionRef: String, expiresAt: Instant) { grants++ }
+                override suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String) = answer()
+            }
+            val coordinator = ContextQueryCoordinator(api, "", { credential }, work)
+            coordinator.authorizeLatest()
+            assertEquals(0, grants)
+            assertNull(coordinator.state.value.consentExpiresAt)
+            assertNotNull(coordinator.state.value.error)
+        } finally { work.cancel() }
+    }
+
+    @Test fun uncertainGrantRetriesSameDecisionWithoutSelectingAnotherMessage() = runBlocking {
+        val work = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var enrollments = 0
+            val decisions = mutableListOf<Triple<MemorySourceScope, String, Instant>>()
+            val credential = session()
+            val api = object : ClientContextClient {
+                override suspend fun enrollLatest(session: ClientSessionCredential): MemorySourceScope {
+                    enrollments++; return MemorySourceScope(scopeRef, "synthetic-new-message")
+                }
+                override suspend fun grant(session: ClientSessionCredential, source: MemorySourceScope, decisionRef: String, expiresAt: Instant) {
+                    decisions += Triple(source, decisionRef, expiresAt)
+                    if (decisions.size == 1) throw java.io.IOException("Synthetic transport failure")
+                }
+                override suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String) = answer()
+            }
+            val coordinator = ContextQueryCoordinator(api, "", { credential }, work)
+            coordinator.authorizeLatest()
+            assertNull(coordinator.state.value.consentExpiresAt)
+            coordinator.authorizeLatest()
+            assertEquals(1, enrollments)
+            assertEquals(2, decisions.size)
+            assertEquals(decisions[0], decisions[1])
+            assertNotNull(coordinator.state.value.consentExpiresAt)
+        } finally { work.cancel() }
+    }
+
+    @Test fun changedOwnerCannotUseRememberedSourceLocator() = runBlocking {
+        val work = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            var credential = session()
+            var queries = 0
+            val api = object : ClientContextClient {
+                override suspend fun enrollLatest(session: ClientSessionCredential) = MemorySourceScope(scopeRef, "synthetic-new-message")
+                override suspend fun grant(session: ClientSessionCredential, source: MemorySourceScope, decisionRef: String, expiresAt: Instant) { }
+                override suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer { queries++; return answer() }
+            }
+            val coordinator = ContextQueryCoordinator(api, "", { credential }, work)
+            coordinator.authorizeLatest()
+            credential = session(tenant = "other-tenant")
+            coordinator.invalidate()
+            coordinator.submit("Synthetic question")
+            assertEquals(0, queries)
+            assertNull(coordinator.state.value.answer)
+        } finally { work.cancel() }
+    }
 }

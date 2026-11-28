@@ -1,6 +1,7 @@
 package io.github.escossio.andy.sdk.clientapi
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -147,5 +148,75 @@ class AttentionRouterClientContextClientTest {
                 .query(session(),scope,"Onde Nina trabalha?")
             fail("Infrastructure failure accepted")
         } catch (failure: ContextQueryRejected) { assertEquals(503,failure.statusCode) }
+    }
+
+    @Test fun explicitConsentUsesCurrentOriginSessionAndExactlyReturnedSource() = runBlocking {
+        val paths = mutableListOf<String>()
+        val until = Instant.now().plusSeconds(899)
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            paths += request.url.encodedPath
+            assertEquals("example.invalid", request.url.host)
+            assertEquals("Bearer cst_" + "s".repeat(43), request.header("Authorization"))
+            val buffer = okio.Buffer()
+            request.body!!.writeTo(buffer)
+            val body = Json.parseToJsonElement(buffer.readUtf8()).jsonObject
+            val enrollment = request.url.encodedPath.endsWith("/scope/enroll")
+            if (enrollment) {
+                assertEquals(setOf("selection"), body.keys)
+                assertEquals("latest_owner_direct_text", body.getValue("selection").jsonPrimitive.content)
+            } else {
+                assertEquals("/api/v1/context/source-consent/grant", request.url.encodedPath)
+                assertEquals(scope, body.getValue("scope_ref").jsonPrimitive.content)
+                assertEquals("synthetic-message", body.getValue("message_id").jsonPrimitive.content)
+                assertEquals("synthetic-decision", body.getValue("decision_ref").jsonPrimitive.content)
+                val retention = body.getValue("retention").jsonObject
+                assertEquals(setOf("source", "transcription", "embedding", "episode", "hypothesis", "journal", "backup"), retention.keys)
+                assertTrue(retention.values.all { it.jsonPrimitive.content == until.toString() })
+                assertEquals(until.toString(), body.getValue("expires_at").jsonPrimitive.content)
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (enrollment) 200 else 204).message("OK")
+                .body((if (enrollment) """{"scope_ref":"$scope","message_id":"synthetic-message"}""" else "").toResponseBody()).build()
+        }.build()
+        val api = AttentionRouterClientContextClient("https://example.invalid", transport)
+        val credential = session()
+        val source = api.enrollLatest(credential)
+        api.grant(credential, source, "synthetic-decision", until)
+        assertEquals(listOf("/api/v1/context/source-consent/scope/enroll", "/api/v1/context/source-consent/grant"), paths)
+        assertNotNull(OwnerMemoryConfiguration.forConsent("https://example.invalid"))
+        assertNull(OwnerMemoryConfiguration.forConsent("http://example.invalid"))
+    }
+
+    @Test fun enrollmentRejectsMalformedOrOverbroadMetadataWithoutReturningContent() = runBlocking {
+        for (body in listOf(
+            """{"scope_ref":"$scope","message_id":123}""",
+            """{"scope_ref":"$scope","message_id":""}""",
+            """{"scope_ref":"$scope","message_id":"synthetic","content":"not permitted"}""",
+            """{"scope_ref":"invalid","message_id":"synthetic"}""",
+        )) {
+            val transport = OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(body.toResponseBody()).build()
+            }.build()
+            assertTrue(runCatching { AttentionRouterClientContextClient("https://example.invalid", transport).enrollLatest(session()) }.isFailure)
+        }
+    }
+
+    @Test fun consentCannotExceedBoundedLifetimeOrAcceptRedirects() = runBlocking {
+        var calls = 0
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(302).message("Redirect")
+                .header("Location", "https://other.example.invalid").body("".toResponseBody()).build()
+        }.build()
+        val api = AttentionRouterClientContextClient("https://example.invalid", transport)
+        for (deadline in listOf(Instant.EPOCH, Instant.now().plusSeconds(1000))) {
+            assertTrue(runCatching { api.grant(session(), MemorySourceScope(scope, "synthetic"), "synthetic", deadline) }.isFailure)
+        }
+        assertEquals(0, calls)
+        try { api.enrollLatest(session()); fail("Redirect accepted") }
+        catch (failure: ContextQueryRejected) { assertEquals(302, failure.statusCode) }
+        assertEquals(1, calls)
     }
 }

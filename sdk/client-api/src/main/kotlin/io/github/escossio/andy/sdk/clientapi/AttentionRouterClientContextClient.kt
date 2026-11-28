@@ -18,9 +18,13 @@ import kotlin.coroutines.resumeWithException
 
 data class MemoryEvidence(val id: String, val revision: String, val excerpt: String)
 data class MemoryAnswer(val status: String, val answer: String?, val evidence: List<MemoryEvidence>, val correlationId: String)
+data class MemorySourceScope(val scopeRef: String, val messageId: String)
 
 interface ClientContextClient {
     suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer
+    suspend fun enrollLatest(session: ClientSessionCredential): MemorySourceScope = throw ContextQueryRejected(503)
+    suspend fun grant(session: ClientSessionCredential, source: MemorySourceScope, decisionRef: String, expiresAt: Instant): Unit =
+        throw ContextQueryRejected(503)
 }
 
 class ContextQueryRejected(val statusCode: Int) : Exception("CONTEXT_HTTP_$statusCode")
@@ -34,6 +38,11 @@ class OwnerMemoryConfiguration private constructor(val endpoint: String, val sco
                 OwnerMemoryConfiguration(contextRoot(endpoint).toString().trimEnd('/'), scopeRef)
             }.getOrNull()
         }
+
+        /** A valid origin permits showing consent UI, never an automatic query. */
+        fun forConsent(endpoint: String): OwnerMemoryConfiguration? = runCatching {
+            OwnerMemoryConfiguration(contextRoot(endpoint).toString().trimEnd('/'), "")
+        }.getOrNull()
     }
 }
 
@@ -89,12 +98,48 @@ class AttentionRouterClientContextClient internal constructor(baseUrl: String, h
     private val client = contextHttp(http)
 
     override suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer {
-        require(Instant.now().isBefore(session.expiresAt))
         require(scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$")))
         require(question.trim().length in 1..1000)
+        val payload = buildJsonObject { put("scope_ref", scopeRef); put("question", question.trim()) }
+        return parseMemoryAnswer(post(session, "/api/v1/client/context/query", payload, 200, 16_384))
+    }
+
+    override suspend fun enrollLatest(session: ClientSessionCredential): MemorySourceScope {
+        val payload = buildJsonObject { put("selection", "latest_owner_direct_text") }
+        val body = post(session, "/api/v1/context/source-consent/scope/enroll", payload, 200, 4096)
+        val obj = Json.parseToJsonElement(body).jsonObject
+        require(obj.keys == setOf("scope_ref", "message_id"))
+        val scope = obj.getValue("scope_ref").jsonPrimitive.also { require(it.isString) }.content
+        val message = obj.getValue("message_id").jsonPrimitive.also { require(it.isString) }.content
+        require(scope.matches(Regex("^ctx_[0-9a-f]{64}$")))
+        require(message.matches(Regex("^[A-Za-z0-9_-]{1,64}$")))
+        return MemorySourceScope(scope, message)
+    }
+
+    override suspend fun grant(session: ClientSessionCredential, source: MemorySourceScope, decisionRef: String, expiresAt: Instant) {
+        require(source.scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$")))
+        require(source.messageId.matches(Regex("^[A-Za-z0-9_-]{1,64}$")))
+        require(decisionRef.matches(Regex("^[A-Za-z0-9_:-]{1,120}$")))
+        val now = Instant.now()
+        require(expiresAt.isAfter(now) && !expiresAt.isAfter(now.plusSeconds(900)))
+        val payload = buildJsonObject {
+            put("scope_ref", source.scopeRef)
+            put("message_id", source.messageId)
+            put("decision_ref", decisionRef)
+            put("expires_at", expiresAt.toString())
+            put("retention", buildJsonObject {
+                for (layer in listOf("source", "transcription", "embedding", "episode", "hypothesis", "journal", "backup")) {
+                    put(layer, expiresAt.toString())
+                }
+            })
+        }
+        post(session, "/api/v1/context/source-consent/grant", payload, 204, 0)
+    }
+
+    private suspend fun post(session: ClientSessionCredential, path: String, payload: JsonObject, expected: Int, limit: Long): String {
+        require(Instant.now().isBefore(session.expiresAt))
         return session.withToken { token ->
-            val payload = buildJsonObject { put("scope_ref", scopeRef); put("question", question.trim()) }
-            val request = Request.Builder().url(root.newBuilder().encodedPath("/api/v1/client/context/query").build())
+            val request = Request.Builder().url(root.newBuilder().encodedPath(path).build())
                 .header("Authorization", "Bearer $token")
                 .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
             suspendCancellableCoroutine { continuation ->
@@ -107,11 +152,11 @@ class AttentionRouterClientContextClient internal constructor(baseUrl: String, h
                     override fun onResponse(call: Call, response: Response) {
                         try {
                             val result = response.use {
-                                if (it.code != 200) throw ContextQueryRejected(it.code)
+                                if (it.code != expected) throw ContextQueryRejected(it.code)
                                 val source = requireNotNull(it.body).source()
-                                source.request(16_385)
-                                require(source.buffer.size <= 16_384) { "CONTEXT_RESPONSE_TOO_LARGE" }
-                                parseMemoryAnswer(source.readUtf8())
+                                source.request(limit + 1)
+                                require(source.buffer.size <= limit) { "CONTEXT_RESPONSE_TOO_LARGE" }
+                                source.readUtf8()
                             }
                             if (continuation.isActive) continuation.resume(result)
                         } catch (error: Exception) {
