@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class MemoryEvidence(val id: String, val revision: Int, val excerpt: String)
+data class MemoryEvidence(val id: String, val revision: String, val excerpt: String)
 data class MemoryAnswer(val status: String, val answer: String?, val evidence: List<MemoryEvidence>, val correlationId: String)
 
 interface ClientContextClient {
@@ -126,16 +126,25 @@ class AttentionRouterClientContextClient internal constructor(baseUrl: String, h
 
 internal fun parseMemoryAnswer(body: String): MemoryAnswer {
     val obj = Json.parseToJsonElement(body).jsonObject
-    require(obj["contract_version"]?.jsonPrimitive?.content == "1")
+    val version = obj["contract_version"]?.jsonPrimitive?.content
+    require(version in setOf("1", "2"))
     val status = obj.getValue("status").jsonPrimitive.content
     require(status in setOf("ANSWERED", "INSUFFICIENT_EVIDENCE", "AMBIGUOUS", "UNAVAILABLE"))
     val evidence = obj.getValue("evidence").jsonArray.map { item ->
         val e = item.jsonObject
         val id = e.getValue("evidence_id").jsonPrimitive.content
-        val revision = e.getValue("revision").jsonPrimitive.int
+        val revision = if (version == "1") {
+            e.getValue("revision").jsonPrimitive.int.also { require(it > 0) }.toString()
+        } else {
+            require(e["origin"]?.jsonPrimitive?.content == "whatsapp-direct-owner-text")
+            e.getValue("revision").jsonPrimitive.content.also {
+                require(it.matches(Regex("^[A-Za-z0-9_-]{1,128}$")))
+            }
+        }
         val excerpt = e.getValue("excerpt").jsonPrimitive.content
-        require(id.matches(Regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")))
-        require(revision > 0 && excerpt.isNotBlank())
+        require(id.matches(if (version == "1") Regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+            else Regex("^[A-Za-z0-9_-]{1,64}$")))
+        require(excerpt.isNotBlank())
         MemoryEvidence(id, revision, excerpt)
     }
     val answer = obj["answer"]?.jsonPrimitive?.contentOrNull

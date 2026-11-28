@@ -83,8 +83,23 @@ class AttentionRouterClientContextClientTest {
             .query(session(),scope,"Qual é a cor do carro de Roberto?")
         assertEquals(1,calls)
         assertEquals("O carro de Roberto é azul.",result.answer)
-        assertEquals(1,result.evidence.single().revision)
+        assertEquals("1",result.evidence.single().revision)
         assertEquals("11111111-1111-4111-8111-111111111111",result.evidence.single().id)
+    }
+
+    @Test fun existingSourceRevisionIsPreservedWithoutInventingAnInteger() {
+        val source = """{"contract_version":"2","status":"ANSWERED","answer":"Mensagem sintética",
+          "evidence":[{"evidence_id":"source-synthetic","revision":"revision-synthetic",
+          "excerpt":"Mensagem sintética","origin":"whatsapp-direct-owner-text"}],
+          "correlation_id":"synthetic"}"""
+        val result = parseMemoryAnswer(source)
+        assertEquals("revision-synthetic", result.evidence.single().revision)
+        assertEquals("source-synthetic", result.evidence.single().id)
+        for (invalid in listOf(source.replace("revision-synthetic", ""),
+            source.replace("whatsapp-direct-owner-text", "unknown-source"),
+            source.replace("source-synthetic", "invalid/source"))) {
+            assertTrue(runCatching { parseMemoryAnswer(invalid) }.isFailure)
+        }
     }
 
     @Test fun redirectsAreDisabledAndNeverAnAnswer() = runBlocking {

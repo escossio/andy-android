@@ -17,7 +17,7 @@ class ContextQueryCoordinatorTest {
     )
     private fun answer(value: String = "Synthetic answer") = MemoryAnswer(
         "ANSWERED", value,
-        listOf(MemoryEvidence("11111111-1111-4111-8111-111111111111", 2, "Synthetic evidence")),
+        listOf(MemoryEvidence("11111111-1111-4111-8111-111111111111", "2", "Synthetic evidence")),
         "synthetic-correlation",
     )
     private fun client(block: suspend (ClientSessionCredential, String, String) -> MemoryAnswer) =
