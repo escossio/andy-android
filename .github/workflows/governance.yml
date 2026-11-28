@@ -421,6 +421,41 @@ jobs:
           set -euo pipefail
           ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
 
+      - name: Build and verify unconfigured memory lab candidate
+        if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/android-memory-v0'
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          ./gradlew --no-daemon :app:testLabUnitTest :app:assembleLab \
+            -PlabAttentionRouterBaseUrl= -PlabMemoryScopeRef= -PlabGoogleWebClientId= \
+            -PattentionRouterBaseUrl= -PgoogleWebClientId=
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          TOOLS="$SDK_ROOT/build-tools/36.0.0"
+          APK=app/build/outputs/apk/lab/app-lab.apk
+          test -f "$APK"
+          mkdir -p "$RUNNER_TEMP/andy-memory-lab-receipt"
+          RECEIPT="$RUNNER_TEMP/andy-memory-lab-receipt"
+          "$TOOLS/aapt2" dump badging "$APK" > "$RECEIPT/badging.txt"
+          grep -q "^package: name='io.github.escossio.andy.lab' " "$RECEIPT/badging.txt"
+          grep -Fxq "application-label:'Andy Lab'" "$RECEIPT/badging.txt"
+          "$TOOLS/apksigner" verify --print-certs "$APK" > "$RECEIPT/signer.txt"
+          printf '%s\n' "$EXPECTED_SHA" > "$RECEIPT/source-sha.txt"
+          sha256sum "$APK" > "$RECEIPT/apk-sha256.txt"
+
+      - name: Upload unconfigured memory lab candidate and receipt
+        if: success() && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/android-memory-v0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: andy-memory-lab-unconfigured-${{ github.event.pull_request.head.sha }}
+          path: |
+            app/build/outputs/apk/lab/app-lab.apk
+            ${{ runner.temp }}/andy-memory-lab-receipt/
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Run device identity JVM tests
         if: steps.device_identity.outputs.present == 'true'
         shell: bash
