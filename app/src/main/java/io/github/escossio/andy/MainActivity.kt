@@ -97,6 +97,10 @@ private fun AndyBootstrap(
     val tenantDirectoryState by coordinator.tenantDirectoryState.collectAsState()
     val approvalState by approvalCoordinator.state.collectAsState()
     val commandState by commandCoordinator.state.collectAsState()
+    val memoryCoordinator = viewModel.contextCoordinator
+    val memoryState = memoryCoordinator?.state?.collectAsState()?.value ?: ContextQueryState(
+        error = "Consulta à memória sem escopo configurado.",
+    )
     val context = LocalContext.current
     var cameraPermissionGranted by remember {
         mutableStateOf(
@@ -115,6 +119,7 @@ private fun AndyBootstrap(
     LaunchedEffect(sessionState, cameraPermissionGranted) {
         if (
             sessionState is io.github.escossio.andy.features.onboarding.ClientSessionState.Connected &&
+            !BuildConfig.MEMORY_LAB &&
             !cameraPermissionGranted &&
             !cameraPrompted
         ) {
@@ -126,9 +131,11 @@ private fun AndyBootstrap(
     LaunchedEffect(sessionState) {
         if (sessionState is io.github.escossio.andy.features.onboarding.ClientSessionState.Connected) {
             coordinator.refreshTenantDirectory()
-            coordinator.refreshGmailConnection()
-            approvalCoordinator.refresh()
-            commandCoordinator.refresh()
+            if (!BuildConfig.MEMORY_LAB) {
+                coordinator.refreshGmailConnection()
+                approvalCoordinator.refresh()
+                commandCoordinator.refresh()
+            }
         } else {
             approvalCoordinator.reset()
             commandCoordinator.reset()
@@ -136,7 +143,7 @@ private fun AndyBootstrap(
     }
 
     LaunchedEffect(sessionState) {
-        if (sessionState is io.github.escossio.andy.features.onboarding.ClientSessionState.Connected) {
+        if (!BuildConfig.MEMORY_LAB && sessionState is io.github.escossio.andy.features.onboarding.ClientSessionState.Connected) {
             while (true) {
                 coordinator.contacts.refresh()
                 kotlinx.coroutines.delay(30_000)
@@ -213,24 +220,34 @@ private fun AndyBootstrap(
                 scope.launch { coordinator.switchActiveTenant(tenantId) }
             },
             commandContent = {
-                CommandPanel(
-                    state = commandState,
-                    voiceListening = false,
-                    microphoneEnabled = false,
-                    onSend = { text ->
-                        scope.launch { commandCoordinator.submit(text) }
-                    },
-                    onRefresh = {
-                        scope.launch { commandCoordinator.refresh() }
-                    },
-                    onExport = { payload ->
-                        exportConversation(context, payload)
-                    },
-                    onMicrophone = {},
-                )
+                androidx.compose.foundation.layout.Column {
+                    ContextQueryPanel(
+                        answer = memoryState.answer, busy = memoryState.busy,
+                        error = memoryState.error, enabled = memoryCoordinator != null,
+                        authorizing = memoryState.authorizing,
+                        consentGranted = memoryState.consentExpiresAt?.let { java.time.Instant.now().isBefore(it) } == true,
+                        onAuthorize = if (BuildConfig.MEMORY_LAB) null else ({ memoryCoordinator?.authorizeLatest() }),
+                        onAsk = { memoryCoordinator?.submit(it) },
+                    )
+                    if (!BuildConfig.MEMORY_LAB) CommandPanel(
+                        state = commandState,
+                        voiceListening = false,
+                        microphoneEnabled = false,
+                        onSend = { text ->
+                            scope.launch { commandCoordinator.submit(text) }
+                        },
+                        onRefresh = {
+                            scope.launch { commandCoordinator.refresh() }
+                        },
+                        onExport = { payload ->
+                            exportConversation(context, payload)
+                        },
+                        onMicrophone = {},
+                    )
+                }
             },
             approvalContent = {
-                ApprovalPanel(
+                if (!BuildConfig.MEMORY_LAB) ApprovalPanel(
                     state = approvalState,
                     onRefresh = {
                         scope.launch { approvalCoordinator.refresh() }

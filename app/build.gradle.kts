@@ -5,6 +5,11 @@ plugins {
 
 val attentionRouterBaseUrl = providers.gradleProperty("attentionRouterBaseUrl").orElse("").get()
 val googleWebClientId = providers.gradleProperty("googleWebClientId").orElse("").get()
+val labBaseUrl = providers.gradleProperty("labAttentionRouterBaseUrl").orElse("").get()
+val labScopeRef = providers.gradleProperty("labMemoryScopeRef").orElse("").get()
+val memoryScopeRef = providers.gradleProperty("memoryScopeRef").orElse("").get()
+val labGoogleWebClientId = providers.gradleProperty("labGoogleWebClientId").orElse("").get()
+fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""
 val githubRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
 val githubVersionCode = githubRunNumber?.let { 1000 + it }
 val andyVersionCode = providers.gradleProperty("andyVersionCode").orNull?.toIntOrNull()
@@ -27,6 +32,22 @@ android {
         versionName = andyVersionName
         buildConfigField("String", "ATTENTION_ROUTER_BASE_URL", "\"$attentionRouterBaseUrl\"")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
+        buildConfigField("boolean", "MEMORY_LAB", "false")
+        buildConfigField("String", "MEMORY_SCOPE_REF", quoted(memoryScopeRef))
+        buildConfigField("String", "NON_LAB_BASE_URL", quoted(attentionRouterBaseUrl))
+    }
+
+    buildTypes {
+        create("lab") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-lab"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("boolean", "MEMORY_LAB", "true")
+            buildConfigField("String", "ATTENTION_ROUTER_BASE_URL", quoted(labBaseUrl))
+            buildConfigField("String", "MEMORY_SCOPE_REF", quoted(labScopeRef))
+            buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", quoted(labGoogleWebClientId))
+        }
     }
 
     buildFeatures {
@@ -37,6 +58,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// Custom build types need an explicit host-test component with AGP 9.
+androidComponents {
+    beforeVariants(selector().withBuildType("lab")) { variant ->
+        variant.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE).enable = true
     }
 }
 
@@ -58,3 +86,4 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
