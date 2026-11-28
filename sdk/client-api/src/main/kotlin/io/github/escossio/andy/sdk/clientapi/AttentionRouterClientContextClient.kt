@@ -25,6 +25,18 @@ interface ClientContextClient {
 
 class ContextQueryRejected(val statusCode: Int) : Exception("CONTEXT_HTTP_$statusCode")
 
+/** The existing API origin and an opaque scope locator; neither grants authority. */
+class OwnerMemoryConfiguration private constructor(val endpoint: String, val scopeRef: String) {
+    companion object {
+        fun resolve(endpoint: String, scopeRef: String): OwnerMemoryConfiguration? {
+            if (!scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$"))) return null
+            return runCatching {
+                OwnerMemoryConfiguration(contextRoot(endpoint).toString().trimEnd('/'), scopeRef)
+            }.getOrNull()
+        }
+    }
+}
+
 /** Explicit lab configuration. No production fallback and no credentials here. */
 class LabMemoryConfiguration private constructor(val endpoint: String, val scopeRef: String) {
     companion object {

@@ -99,7 +99,7 @@ private fun AndyBootstrap(
     val commandState by commandCoordinator.state.collectAsState()
     val memoryCoordinator = viewModel.contextCoordinator
     val memoryState = memoryCoordinator?.state?.collectAsState()?.value ?: ContextQueryState(
-        error = "Laboratório sem configuração autorizada.",
+        error = "Consulta à memória sem escopo configurado.",
     )
     val context = LocalContext.current
     var cameraPermissionGranted by remember {
@@ -220,27 +220,28 @@ private fun AndyBootstrap(
                 scope.launch { coordinator.switchActiveTenant(tenantId) }
             },
             commandContent = {
-                if (BuildConfig.MEMORY_LAB) {
+                androidx.compose.foundation.layout.Column {
                     ContextQueryPanel(
                         answer = memoryState.answer, busy = memoryState.busy,
                         error = memoryState.error, enabled = memoryCoordinator != null,
                         onAsk = { memoryCoordinator?.submit(it) },
                     )
-                } else CommandPanel(
-                    state = commandState,
-                    voiceListening = false,
-                    microphoneEnabled = false,
-                    onSend = { text ->
-                        scope.launch { commandCoordinator.submit(text) }
-                    },
-                    onRefresh = {
-                        scope.launch { commandCoordinator.refresh() }
-                    },
-                    onExport = { payload ->
-                        exportConversation(context, payload)
-                    },
-                    onMicrophone = {},
-                )
+                    if (!BuildConfig.MEMORY_LAB) CommandPanel(
+                        state = commandState,
+                        voiceListening = false,
+                        microphoneEnabled = false,
+                        onSend = { text ->
+                            scope.launch { commandCoordinator.submit(text) }
+                        },
+                        onRefresh = {
+                            scope.launch { commandCoordinator.refresh() }
+                        },
+                        onExport = { payload ->
+                            exportConversation(context, payload)
+                        },
+                        onMicrophone = {},
+                    )
+                }
             },
             approvalContent = {
                 if (!BuildConfig.MEMORY_LAB) ApprovalPanel(

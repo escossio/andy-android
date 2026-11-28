@@ -60,9 +60,15 @@ class AndySessionViewModel private constructor(
     private val labOrigin = io.github.escossio.andy.sdk.clientapi.LabMemoryConfiguration.resolveOrigin(
         BuildConfig.MEMORY_LAB, BuildConfig.ATTENTION_ROUTER_BASE_URL, BuildConfig.NON_LAB_BASE_URL,
     )
-    private val memoryConfiguration = io.github.escossio.andy.sdk.clientapi.LabMemoryConfiguration.resolve(
-        BuildConfig.MEMORY_LAB, BuildConfig.ATTENTION_ROUTER_BASE_URL,
-        BuildConfig.MEMORY_SCOPE_REF, BuildConfig.NON_LAB_BASE_URL,
+    private val memoryConfiguration = if (BuildConfig.MEMORY_LAB) {
+        io.github.escossio.andy.sdk.clientapi.LabMemoryConfiguration.resolve(
+            true, BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            BuildConfig.MEMORY_SCOPE_REF, BuildConfig.NON_LAB_BASE_URL,
+        )?.let {
+            io.github.escossio.andy.sdk.clientapi.OwnerMemoryConfiguration.resolve(it.endpoint, it.scopeRef)
+        }
+    } else io.github.escossio.andy.sdk.clientapi.OwnerMemoryConfiguration.resolve(
+        BuildConfig.ATTENTION_ROUTER_BASE_URL, BuildConfig.MEMORY_SCOPE_REF,
     )
     // Every lab client, including session/onboarding, fails closed without a valid lab origin.
     private val apiBaseUrl = if (BuildConfig.MEMORY_LAB) labOrigin.orEmpty()
@@ -135,7 +141,7 @@ class AndySessionViewModel private constructor(
     )
 
     init {
-        if (BuildConfig.MEMORY_LAB) scope.launch {
+        scope.launch {
             coordinator.sessionState.collect { contextCoordinator?.invalidate() }
         }
         scope.launch {

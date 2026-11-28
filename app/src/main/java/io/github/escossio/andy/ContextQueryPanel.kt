@@ -13,7 +13,7 @@ import io.github.escossio.andy.sdk.clientapi.MemoryAnswer
 fun ContextQueryPanel(answer: MemoryAnswer?, busy: Boolean, error: String?, enabled: Boolean = true, onAsk: (String) -> Unit) {
     var question by remember { mutableStateOf("") }
     Column {
-        BasicText("Andy Lab — memória sintética")
+        BasicText("Consultar memória")
         BasicTextField(value = question, onValueChange = { question = it.take(1000) }, enabled = enabled && !busy)
         BasicText(if (busy) "Consultando…" else "Consultar", Modifier.clickable(enabled = enabled && !busy && question.isNotBlank()) { onAsk(question) })
         error?.let { BasicText(it) }

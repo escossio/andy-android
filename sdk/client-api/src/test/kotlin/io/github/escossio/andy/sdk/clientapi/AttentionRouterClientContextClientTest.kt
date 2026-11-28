@@ -35,6 +35,20 @@ class AttentionRouterClientContextClientTest {
         assertNotNull(LabMemoryConfiguration.resolve(true,"https://lab.example.invalid",scope,"https://example.invalid"))
     }
 
+    @Test fun existingAndyUsesItsOwnOriginAndRequiresAnExplicitScope() {
+        val origin = "https://example.invalid"
+        val configuration = OwnerMemoryConfiguration.resolve(origin, scope)!!
+        assertEquals(origin, configuration.endpoint)
+        assertEquals(scope, configuration.scopeRef)
+        for (missing in listOf("", "ctx_wrong", "ctx_" + "z".repeat(64))) {
+            assertNull(OwnerMemoryConfiguration.resolve(origin, missing))
+        }
+        for (invalid in listOf("", "http://example.invalid", "https://user:pass@example.invalid",
+            "https://example.invalid/path", "https://example.invalid/?other=1", "https://example.invalid/#fragment")) {
+            assertNull(OwnerMemoryConfiguration.resolve(invalid, scope))
+        }
+    }
+
     @Test fun onboardingOriginDoesNotRequireMemoryScope() {
         val endpoint = "https://lab.example.invalid"
         val other = "https://example.invalid"
@@ -52,6 +66,7 @@ class AttentionRouterClientContextClientTest {
         val transport = OkHttpClient.Builder().addInterceptor { chain ->
             calls++
             val request = chain.request()
+            assertEquals("example.invalid", request.url.host)
             assertEquals("/api/v1/client/context/query", request.url.encodedPath)
             assertEquals("POST",request.method)
             assertEquals("Bearer cst_" + "s".repeat(43),request.header("Authorization"))
@@ -64,7 +79,7 @@ class AttentionRouterClientContextClientTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(answered.toResponseBody()).build()
         }.build()
-        val result = AttentionRouterClientContextClient("https://lab.example.invalid",transport)
+        val result = AttentionRouterClientContextClient(OwnerMemoryConfiguration.resolve("https://example.invalid", scope)!!.endpoint,transport)
             .query(session(),scope,"Qual é a cor do carro de Roberto?")
         assertEquals(1,calls)
         assertEquals("O carro de Roberto é azul.",result.answer)
