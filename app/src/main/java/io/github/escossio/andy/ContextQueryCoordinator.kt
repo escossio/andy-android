@@ -37,11 +37,16 @@ class ContextQueryCoordinator(
     @Synchronized
     fun submit(question: String) {
         invalidate()
+        if (!scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$"))) {
+            mutableState.value = ContextQueryState(error = "Escopo de memória ainda não configurado.")
+            return
+        }
         val requestGeneration = generation
         mutableState.value = ContextQueryState(busy = true)
         pending = workScope.launch {
             try {
                 val session = sessionProvider() ?: error("SESSION_REQUIRED")
+                check(Instant.now().isBefore(session.expiresAt)) { "SESSION_EXPIRED" }
                 val answer = client.query(session, scopeRef, question)
                 val current = sessionProvider()
                 synchronized(this@ContextQueryCoordinator) {

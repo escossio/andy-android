@@ -27,11 +27,24 @@ class AttentionRouterClientContextClientTest {
         for (endpoint in listOf("", "http://example.invalid", "https://user:pass@example.invalid",
             "https://example.invalid/path", "https://example.invalid/?target=other", "https://example.invalid/#fragment")) {
             assertNull(LabMemoryConfiguration.resolve(true,endpoint,scope,""))
+            assertNull(LabMemoryConfiguration.resolveOrigin(true,endpoint,""))
         }
         assertNull(LabMemoryConfiguration.resolve(false,"https://lab.example.invalid",scope,""))
         assertNull(LabMemoryConfiguration.resolve(true,"https://lab.example.invalid","", ""))
         assertNull(LabMemoryConfiguration.resolve(true,"https://example.invalid",scope,"https://example.invalid"))
         assertNotNull(LabMemoryConfiguration.resolve(true,"https://lab.example.invalid",scope,"https://example.invalid"))
+    }
+
+    @Test fun onboardingOriginDoesNotRequireMemoryScope() {
+        val endpoint = "https://lab.example.invalid"
+        val other = "https://example.invalid"
+        assertEquals(endpoint, LabMemoryConfiguration.resolveOrigin(true, endpoint, other))
+        for (missing in listOf("", "ctx_wrong", "ctx_" + "z".repeat(64))) {
+            assertNull(LabMemoryConfiguration.resolve(true, endpoint, missing, other))
+        }
+        assertNotNull(LabMemoryConfiguration.resolve(true, endpoint, scope, other))
+        assertNull(LabMemoryConfiguration.resolveOrigin(false, endpoint, other))
+        assertNull(LabMemoryConfiguration.resolveOrigin(true, other, other))
     }
 
     @Test fun requestUsesContextContractAndRealSessionCredential() = runBlocking {

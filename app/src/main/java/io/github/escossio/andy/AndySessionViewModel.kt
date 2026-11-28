@@ -57,12 +57,15 @@ class AndySessionViewModel private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var foregroundSessionMaintenanceJob: Job? = null
 
+    private val labOrigin = io.github.escossio.andy.sdk.clientapi.LabMemoryConfiguration.resolveOrigin(
+        BuildConfig.MEMORY_LAB, BuildConfig.ATTENTION_ROUTER_BASE_URL, BuildConfig.NON_LAB_BASE_URL,
+    )
     private val memoryConfiguration = io.github.escossio.andy.sdk.clientapi.LabMemoryConfiguration.resolve(
         BuildConfig.MEMORY_LAB, BuildConfig.ATTENTION_ROUTER_BASE_URL,
         BuildConfig.MEMORY_SCOPE_REF, BuildConfig.NON_LAB_BASE_URL,
     )
     // Every lab client, including session/onboarding, fails closed without a valid lab origin.
-    private val apiBaseUrl = if (BuildConfig.MEMORY_LAB) memoryConfiguration?.endpoint.orEmpty()
+    private val apiBaseUrl = if (BuildConfig.MEMORY_LAB) labOrigin.orEmpty()
         else BuildConfig.ATTENTION_ROUTER_BASE_URL
     val contextCoordinator = memoryConfiguration?.let { configuration ->
         ContextQueryCoordinator(
@@ -94,11 +97,13 @@ class AndySessionViewModel private constructor(
             googleWebClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID,
             canonicalDeviceName = Build.MODEL.take(160).ifBlank { "Android" },
         ),
-        client = AttentionRouterHumanAuthClient(apiBaseUrl),
+        client = if (BuildConfig.MEMORY_LAB)
+            io.github.escossio.andy.sdk.clientapi.labHumanAuthClient(apiBaseUrl)
+            else AttentionRouterHumanAuthClient(apiBaseUrl),
         provider = credentialBridge,
-        bootstrapClient = AttentionRouterDeviceBootstrapClient(
-            apiBaseUrl,
-        ),
+        bootstrapClient = if (BuildConfig.MEMORY_LAB)
+            io.github.escossio.andy.sdk.clientapi.labDeviceBootstrapClient(apiBaseUrl)
+            else AttentionRouterDeviceBootstrapClient(apiBaseUrl),
         sessionClient = if (BuildConfig.MEMORY_LAB)
             io.github.escossio.andy.sdk.clientapi.labClientSessionClient(apiBaseUrl)
             else AttentionRouterClientSessionClient(apiBaseUrl),

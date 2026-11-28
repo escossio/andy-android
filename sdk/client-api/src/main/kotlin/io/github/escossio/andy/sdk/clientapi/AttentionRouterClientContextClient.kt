@@ -28,17 +28,23 @@ class ContextQueryRejected(val statusCode: Int) : Exception("CONTEXT_HTTP_$statu
 /** Explicit lab configuration. No production fallback and no credentials here. */
 class LabMemoryConfiguration private constructor(val endpoint: String, val scopeRef: String) {
     companion object {
-        fun resolve(enabled: Boolean, endpoint: String, scopeRef: String, nonLabEndpoint: String): LabMemoryConfiguration? {
+        /** Enrollment needs an isolated origin before an OWNER scope can exist. */
+        fun resolveOrigin(enabled: Boolean, endpoint: String, nonLabEndpoint: String): String? {
             if (!enabled) return null
             return runCatching {
                 val root = contextRoot(endpoint)
-                require(scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$")))
                 if (nonLabEndpoint.isNotBlank()) {
                     val other = nonLabEndpoint.toHttpUrl()
                     require(root.host != other.host) { "LAB_ORIGIN_MUST_BE_DISTINCT" }
                 }
-                LabMemoryConfiguration(root.toString().trimEnd('/'), scopeRef)
+                root.toString().trimEnd('/')
             }.getOrNull()
+        }
+
+        fun resolve(enabled: Boolean, endpoint: String, scopeRef: String, nonLabEndpoint: String): LabMemoryConfiguration? {
+            val origin = resolveOrigin(enabled, endpoint, nonLabEndpoint) ?: return null
+            if (!scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$"))) return null
+            return LabMemoryConfiguration(origin, scopeRef)
         }
     }
 }
@@ -55,6 +61,14 @@ internal fun contextHttp(base: OkHttpClient = OkHttpClient()): OkHttpClient = ba
 /** Reuse session contracts while also refusing redirects during experimental issuance. */
 fun labClientSessionClient(baseUrl: String): ClientSessionClient = AttentionRouterClientSessionClient(
     baseUrl, OkHttpClientSessionTransport(baseUrl, contextHttp()),
+)
+
+fun labHumanAuthClient(baseUrl: String): HumanAuthClient = AttentionRouterHumanAuthClient(
+    baseUrl, OkHttpHumanAuthTransport(baseUrl, contextHttp()),
+)
+
+fun labDeviceBootstrapClient(baseUrl: String): DeviceBootstrapClient = AttentionRouterDeviceBootstrapClient(
+    baseUrl, OkHttpHumanAuthTransport(baseUrl, contextHttp()),
 )
 
 class AttentionRouterClientContextClient internal constructor(baseUrl: String, http: OkHttpClient) : ClientContextClient {
