@@ -1,52 +1,117 @@
 package io.github.escossio.andy.sdk.clientapi
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.*
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class MemoryEvidence(val id: String, val revision: Int, val excerpt: String)
 data class MemoryAnswer(val status: String, val answer: String?, val evidence: List<MemoryEvidence>, val correlationId: String)
 
-// Candidate SDK source. No command API, enrollment or credential creation.
-class AttentionRouterClientContextClient(baseUrl: String) {
-    private val root = baseUrl.trimEnd('/').also { require(it.startsWith("https://")) }
-    private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
+interface ClientContextClient {
+    suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer
+}
 
-    suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer {
+class ContextQueryRejected(val statusCode: Int) : Exception("CONTEXT_HTTP_$statusCode")
+
+/** Explicit lab configuration. No production fallback and no credentials here. */
+class LabMemoryConfiguration private constructor(val endpoint: String, val scopeRef: String) {
+    companion object {
+        fun resolve(enabled: Boolean, endpoint: String, scopeRef: String, nonLabEndpoint: String): LabMemoryConfiguration? {
+            if (!enabled) return null
+            return runCatching {
+                val root = contextRoot(endpoint)
+                require(scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$")))
+                if (nonLabEndpoint.isNotBlank()) {
+                    val other = nonLabEndpoint.toHttpUrl()
+                    require(root.host != other.host) { "LAB_ORIGIN_MUST_BE_DISTINCT" }
+                }
+                LabMemoryConfiguration(root.toString().trimEnd('/'), scopeRef)
+            }.getOrNull()
+        }
+    }
+}
+
+private fun contextRoot(value: String) = value.toHttpUrl().also {
+    require(it.isHttps && it.username.isEmpty() && it.password.isEmpty())
+    require(it.encodedPath == "/" && it.query == null && it.fragment == null)
+}
+
+internal fun contextHttp(base: OkHttpClient = OkHttpClient()): OkHttpClient = base.newBuilder()
+    .connectTimeout(5, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
+    .followRedirects(false).followSslRedirects(false).build()
+
+class AttentionRouterClientContextClient internal constructor(baseUrl: String, http: OkHttpClient) : ClientContextClient {
+    constructor(baseUrl: String) : this(baseUrl, OkHttpClient())
+    private val root = contextRoot(baseUrl)
+    private val client = contextHttp(http)
+
+    override suspend fun query(session: ClientSessionCredential, scopeRef: String, question: String): MemoryAnswer {
         require(Instant.now().isBefore(session.expiresAt))
-        require(scopeRef.matches(Regex("^ctx_[A-Za-z0-9_-]{32,96}$")))
+        require(scopeRef.matches(Regex("^ctx_[0-9a-f]{64}$")))
         require(question.trim().length in 1..1000)
-        return session.withToken { token -> withContext(Dispatchers.IO) {
+        return session.withToken { token ->
             val payload = buildJsonObject { put("scope_ref", scopeRef); put("question", question.trim()) }
-            val request = Request.Builder().url("$root/api/v1/client/context/query")
+            val request = Request.Builder().url(root.newBuilder().encodedPath("/api/v1/client/context/query").build())
                 .header("Authorization", "Bearer $token")
                 .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-            http.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "CONTEXT_HTTP_${response.code}" }
-                val body = requireNotNull(response.body)
-                val source = body.source()
-                source.request(16_385)
-                require(source.buffer.size <= 16_384) { "CONTEXT_RESPONSE_TOO_LARGE" }
-                val obj = Json.parseToJsonElement(source.readUtf8()).jsonObject
-                require(obj["contract_version"]?.jsonPrimitive?.content == "1")
-                val status = obj.getValue("status").jsonPrimitive.content
-                require(status in setOf("ANSWERED", "INSUFFICIENT_EVIDENCE", "AMBIGUOUS", "UNAVAILABLE"))
-                val evidence = obj.getValue("evidence").jsonArray.map { item ->
-                    val e = item.jsonObject
-                    MemoryEvidence(e.getValue("evidence_id").jsonPrimitive.content,
-                        e.getValue("revision").jsonPrimitive.int, e.getValue("excerpt").jsonPrimitive.content)
-                }
-                val answer = obj["answer"]?.jsonPrimitive?.contentOrNull
-                require(status != "ANSWERED" || (!answer.isNullOrBlank() && evidence.isNotEmpty()))
-                MemoryAnswer(status, answer, evidence, obj.getValue("correlation_id").jsonPrimitive.content)
+            suspendCancellableCoroutine { continuation ->
+                val call = client.newCall(request)
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, error: IOException) {
+                        if (continuation.isActive) continuation.resumeWithException(error)
+                    }
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val result = response.use {
+                                if (it.code != 200) throw ContextQueryRejected(it.code)
+                                val source = requireNotNull(it.body).source()
+                                source.request(16_385)
+                                require(source.buffer.size <= 16_384) { "CONTEXT_RESPONSE_TOO_LARGE" }
+                                parseMemoryAnswer(source.readUtf8())
+                            }
+                            if (continuation.isActive) continuation.resume(result)
+                        } catch (error: Exception) {
+                            if (continuation.isActive) continuation.resumeWithException(error)
+                        }
+                    }
+                })
             }
-        } }
+        }
     }
+}
+
+internal fun parseMemoryAnswer(body: String): MemoryAnswer {
+    val obj = Json.parseToJsonElement(body).jsonObject
+    require(obj["contract_version"]?.jsonPrimitive?.content == "1")
+    val status = obj.getValue("status").jsonPrimitive.content
+    require(status in setOf("ANSWERED", "INSUFFICIENT_EVIDENCE", "AMBIGUOUS", "UNAVAILABLE"))
+    val evidence = obj.getValue("evidence").jsonArray.map { item ->
+        val e = item.jsonObject
+        val id = e.getValue("evidence_id").jsonPrimitive.content
+        val revision = e.getValue("revision").jsonPrimitive.int
+        val excerpt = e.getValue("excerpt").jsonPrimitive.content
+        require(id.matches(Regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")))
+        require(revision > 0 && excerpt.isNotBlank())
+        MemoryEvidence(id, revision, excerpt)
+    }
+    val answer = obj["answer"]?.jsonPrimitive?.contentOrNull
+    require(status != "ANSWERED" || (!answer.isNullOrBlank() && evidence.isNotEmpty()))
+    require(status !in setOf("INSUFFICIENT_EVIDENCE", "UNAVAILABLE") || (answer == null && evidence.isEmpty()))
+    require(status != "AMBIGUOUS" || answer == null)
+    val correlation = obj.getValue("correlation_id").jsonPrimitive.content
+    require(correlation.isNotBlank() && correlation.length <= 128)
+    return MemoryAnswer(status, answer, evidence, correlation)
 }

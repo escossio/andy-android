@@ -8,14 +8,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import io.github.escossio.andy.sdk.clientapi.MemoryAnswer
 
-// Candidate presentation only. Session/scoping must be wired by the ViewModel.
+// Text-only experimental presentation; authority remains server-side.
 @Composable
-fun ContextQueryPanel(answer: MemoryAnswer?, busy: Boolean, error: String?, onAsk: (String) -> Unit) {
+fun ContextQueryPanel(answer: MemoryAnswer?, busy: Boolean, error: String?, enabled: Boolean = true, onAsk: (String) -> Unit) {
     var question by remember { mutableStateOf("") }
     Column {
         BasicText("Andy Lab — memória sintética")
-        BasicTextField(value = question, onValueChange = { question = it.take(1000) }, enabled = !busy)
-        BasicText(if (busy) "Consultando…" else "Consultar", Modifier.clickable(enabled = !busy && question.isNotBlank()) { onAsk(question) })
+        BasicTextField(value = question, onValueChange = { question = it.take(1000) }, enabled = enabled && !busy)
+        BasicText(if (busy) "Consultando…" else "Consultar", Modifier.clickable(enabled = enabled && !busy && question.isNotBlank()) { onAsk(question) })
         error?.let { BasicText(it) }
         answer?.let { result ->
             BasicText(result.answer ?: when(result.status) {

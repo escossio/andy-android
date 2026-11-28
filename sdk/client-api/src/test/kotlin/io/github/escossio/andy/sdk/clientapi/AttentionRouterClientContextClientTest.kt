@@ -1,15 +1,108 @@
 package io.github.escossio.andy.sdk.clientapi
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
 
 class AttentionRouterClientContextClientTest {
-    @Test(expected = IllegalArgumentException::class)
-    fun cleartextEndpointIsRejected() {
-        AttentionRouterClientContextClient("http://example.invalid")
+    private val scope = "ctx_" + "a".repeat(64)
+    private fun session() = ClientSessionCredential(
+        "cst_" + "s".repeat(43), "csn_" + "s".repeat(24), Instant.now().plusSeconds(60),
+        "hid_" + "h".repeat(24), "cdev_" + "d".repeat(24), "synthetic-tenant",
+    )
+    // V0/M1 contract 1; synthetic evidence, not a cached answer path in the app.
+    private val answered = """{
+      "contract_version":"1","status":"ANSWERED","answer":"O carro de Roberto é azul.",
+      "evidence":[{"evidence_id":"11111111-1111-4111-8111-111111111111",
+        "information_id":"22222222-2222-4222-8222-222222222222","revision":1,
+        "excerpt":"Roberto possui um veículo azul.","origin":"synthetic-manual",
+        "recorded_at":"2026-01-01T00:00:00Z"}],"correlation_id":"synthetic-correlation"} """.trim()
+
+    @Test fun invalidOriginsAndMissingLabConfigurationFailClosed() {
+        for (endpoint in listOf("", "http://example.invalid", "https://user:pass@example.invalid",
+            "https://example.invalid/path", "https://example.invalid/?target=other", "https://example.invalid/#fragment")) {
+            assertNull(LabMemoryConfiguration.resolve(true,endpoint,scope,""))
+        }
+        assertNull(LabMemoryConfiguration.resolve(false,"https://lab.example.invalid",scope,""))
+        assertNull(LabMemoryConfiguration.resolve(true,"https://lab.example.invalid","", ""))
+        assertNull(LabMemoryConfiguration.resolve(true,"https://example.invalid",scope,"https://example.invalid"))
+        assertNotNull(LabMemoryConfiguration.resolve(true,"https://lab.example.invalid",scope,"https://example.invalid"))
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun missingEndpointIsRejected() {
-        AttentionRouterClientContextClient("")
+    @Test fun requestUsesContextContractAndRealSessionCredential() = runBlocking {
+        var calls = 0
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            val request = chain.request()
+            assertEquals("/api/v1/client/context/query", request.url.encodedPath)
+            assertEquals("POST",request.method)
+            assertEquals("Bearer cst_" + "s".repeat(43),request.header("Authorization"))
+            val buffer = okio.Buffer()
+            request.body!!.writeTo(buffer)
+            val payload = buffer.readUtf8()
+            assertTrue(payload.contains("scope_ref"))
+            assertTrue(payload.contains("Qual é a cor do carro de Roberto?"))
+            assertFalse(payload.contains("tenant_id"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(answered.toResponseBody()).build()
+        }.build()
+        val result = AttentionRouterClientContextClient("https://lab.example.invalid",transport)
+            .query(session(),scope,"Qual é a cor do carro de Roberto?")
+        assertEquals(1,calls)
+        assertEquals("O carro de Roberto é azul.",result.answer)
+        assertEquals(1,result.evidence.single().revision)
+        assertEquals("11111111-1111-4111-8111-111111111111",result.evidence.single().id)
+    }
+
+    @Test fun redirectsAreDisabledAndNeverAnAnswer() = runBlocking {
+        val strict = contextHttp()
+        assertFalse(strict.followRedirects)
+        assertFalse(strict.followSslRedirects)
+        var calls = 0
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(302).message("Redirect")
+                .header("Location","https://other.example.invalid").body("".toResponseBody()).build()
+        }.build()
+        try {
+            AttentionRouterClientContextClient("https://lab.example.invalid",transport)
+                .query(session(),scope,"Onde Nina trabalha?")
+            fail("Redirect accepted")
+        } catch (failure: ContextQueryRejected) { assertEquals(302,failure.statusCode) }
+        assertEquals(1,calls)
+    }
+
+    @Test fun abstentionAndInfrastructureRemainDistinct() {
+        for (status in listOf("INSUFFICIENT_EVIDENCE","UNAVAILABLE","AMBIGUOUS")) {
+            val result = parseMemoryAnswer("""{"contract_version":"1","status":"$status","answer":null,"evidence":[],"correlation_id":"synthetic"}""")
+            assertEquals(status,result.status)
+            assertNull(result.answer)
+        }
+    }
+
+    @Test fun invalidEvidenceAndVersionsAreRejected() {
+        for (invalid in listOf(answered.replace("\"revision\":1","\"revision\":0"),
+            answered.replace("\"contract_version\":\"1\"","\"contract_version\":\"2\""),
+            answered.replace("ANSWERED","INSUFFICIENT_EVIDENCE"))) {
+            try { parseMemoryAnswer(invalid); fail("Invalid contract accepted") }
+            catch (_: IllegalArgumentException) { }
+        }
+    }
+
+    @Test fun infrastructureHttpDoesNotBecomeAbstention() = runBlocking {
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(503).message("Unavailable")
+                .body("".toResponseBody()).build()
+        }.build()
+        try {
+            AttentionRouterClientContextClient("https://lab.example.invalid",transport)
+                .query(session(),scope,"Onde Nina trabalha?")
+            fail("Infrastructure failure accepted")
+        } catch (failure: ContextQueryRejected) { assertEquals(503,failure.statusCode) }
     }
 }

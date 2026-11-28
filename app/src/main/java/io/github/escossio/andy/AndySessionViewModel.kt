@@ -57,16 +57,32 @@ class AndySessionViewModel private constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var foregroundSessionMaintenanceJob: Job? = null
 
+    private val memoryConfiguration = io.github.escossio.andy.sdk.clientapi.LabMemoryConfiguration.resolve(
+        BuildConfig.MEMORY_LAB, BuildConfig.ATTENTION_ROUTER_BASE_URL,
+        BuildConfig.MEMORY_SCOPE_REF, BuildConfig.NON_LAB_BASE_URL,
+    )
+    // Every lab client, including session/onboarding, fails closed without a valid lab origin.
+    private val apiBaseUrl = if (BuildConfig.MEMORY_LAB) memoryConfiguration?.endpoint.orEmpty()
+        else BuildConfig.ATTENTION_ROUTER_BASE_URL
+    val contextCoordinator = memoryConfiguration?.let { configuration ->
+        ContextQueryCoordinator(
+            client = io.github.escossio.andy.sdk.clientapi.AttentionRouterClientContextClient(configuration.endpoint),
+            scopeRef = configuration.scopeRef,
+            sessionProvider = { sessionStore.load() },
+            workScope = scope,
+        )
+    }
+
     val approvalCoordinator = ApprovalCoordinator(
         client = AttentionRouterClientApprovalClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         sessionProvider = { sessionStore.load() },
     )
 
     val commandCoordinator = CommandCoordinator(
         client = AttentionRouterClientCommandClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         sessionProvider = { sessionStore.load() },
     )
@@ -74,27 +90,27 @@ class AndySessionViewModel private constructor(
     val coordinator = OnboardingCoordinator(
         ready = ensureDeviceIdentity(),
         config = OnboardingConfiguration(
-            clientApiBaseUrl = BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            clientApiBaseUrl = apiBaseUrl,
             googleWebClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID,
             canonicalDeviceName = Build.MODEL.take(160).ifBlank { "Android" },
         ),
-        client = AttentionRouterHumanAuthClient(BuildConfig.ATTENTION_ROUTER_BASE_URL),
+        client = AttentionRouterHumanAuthClient(apiBaseUrl),
         provider = credentialBridge,
         bootstrapClient = AttentionRouterDeviceBootstrapClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         sessionClient = AttentionRouterClientSessionClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         locationClient = AttentionRouterClientLocationClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         gmailClient = AttentionRouterGmailConnectionClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         gmailAuthorization = authorizationBridge,
         contactsClient = io.github.escossio.andy.sdk.clientapi.AttentionRouterContactsClient(
-            BuildConfig.ATTENTION_ROUTER_BASE_URL,
+            apiBaseUrl,
         ),
         devicePublicKeySpki = {
             when (val result = bootstrapIdentity.publicKey()) {
@@ -114,6 +130,9 @@ class AndySessionViewModel private constructor(
     )
 
     init {
+        if (BuildConfig.MEMORY_LAB) scope.launch {
+            coordinator.sessionState.collect { contextCoordinator?.invalidate() }
+        }
         scope.launch {
             coordinator.restoreClientSessionOnStartup()
         }
@@ -123,7 +142,7 @@ class AndySessionViewModel private constructor(
         foregroundSessionMaintenanceJob?.cancel()
         foregroundSessionMaintenanceJob = scope.launch {
             coordinator.maintainClientSession()
-            if (coordinator.sessionState.value is ClientSessionState.Connected) {
+            if (!BuildConfig.MEMORY_LAB && coordinator.sessionState.value is ClientSessionState.Connected) {
                 approvalCoordinator.refresh()
                 commandCoordinator.refresh()
             }
@@ -136,18 +155,19 @@ class AndySessionViewModel private constructor(
     }
 
     fun leaveForeground() {
+        contextCoordinator?.invalidate()
         foregroundSessionMaintenanceJob?.cancel()
         foregroundSessionMaintenanceJob = null
     }
 
     fun refreshApprovalsIfConnected() {
-        if (coordinator.sessionState.value is ClientSessionState.Connected) {
+        if (!BuildConfig.MEMORY_LAB && coordinator.sessionState.value is ClientSessionState.Connected) {
             scope.launch { approvalCoordinator.refresh() }
         }
     }
 
     fun refreshCommandsIfConnected() {
-        if (coordinator.sessionState.value is ClientSessionState.Connected) {
+        if (!BuildConfig.MEMORY_LAB && coordinator.sessionState.value is ClientSessionState.Connected) {
             scope.launch { commandCoordinator.refresh() }
         }
     }
