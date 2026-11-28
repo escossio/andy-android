@@ -60,6 +60,13 @@ android {
     }
 }
 
+// Custom build types need an explicit host-test component with AGP 9.
+androidComponents {
+    beforeVariants(selector().withBuildType("lab")) { variant ->
+        variant.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE).enable = true
+    }
+}
+
 dependencies {
     implementation(project(":core:device-identity"))
     implementation(project(":data:device-identity"))
