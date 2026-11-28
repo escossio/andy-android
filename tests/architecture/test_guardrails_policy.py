@@ -761,8 +761,58 @@ sudo() {
         self.assertIn('./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug', job)
         steps = re.split(r'^      - ', job, flags=re.MULTILINE)[1:]
         uploads = [step for step in steps if 'uses: actions/upload-artifact@' in step]
-        self.assertEqual(len(uploads), 1)
-        upload = uploads[0]
+        self.assertEqual(len(uploads), 2)
+        upload = self.step(job, 'Upload debug APK')
+        lab_build = self.step(job, 'Build and verify unconfigured memory lab candidate')
+        lab_upload = self.step(job, 'Upload unconfigured memory lab candidate and receipt')
+        self.assertEqual(uploads, [lab_upload, upload])
+        # Pin the reviewed lab build and upload, including their exact conditions,
+        # blank configuration, SHA, signer check and narrow artifact paths.
+        self.assertEqual(lab_build.rstrip().splitlines(), [
+            "name: Build and verify unconfigured memory lab candidate",
+            "        if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/android-memory-v0'",
+            "        env:",
+            "          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}",
+            "        shell: bash",
+            "        run: |",
+            "          set -euo pipefail",
+            "          test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"",
+            "          ./gradlew --no-daemon :app:testLabUnitTest :app:assembleLab \\",
+            "            -PlabAttentionRouterBaseUrl= -PlabMemoryScopeRef= -PlabGoogleWebClientId= \\",
+            "            -PattentionRouterBaseUrl= -PgoogleWebClientId=",
+            "          SDK_ROOT=\"${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}\"",
+            "          TOOLS=\"$SDK_ROOT/build-tools/36.0.0\"",
+            "          APK=app/build/outputs/apk/lab/app-lab.apk",
+            "          test -f \"$APK\"",
+            "          mkdir -p \"$RUNNER_TEMP/andy-memory-lab-receipt\"",
+            "          RECEIPT=\"$RUNNER_TEMP/andy-memory-lab-receipt\"",
+            "          \"$TOOLS/aapt2\" dump badging \"$APK\" > \"$RECEIPT/badging.txt\"",
+            "          grep -q \"^package: name='io.github.escossio.andy.lab' \" \"$RECEIPT/badging.txt\"",
+            "          grep -Fxq \"application-label:'Andy Lab'\" \"$RECEIPT/badging.txt\"",
+            "          \"$TOOLS/apksigner\" verify --print-certs \"$APK\" > \"$RECEIPT/signer.txt\"",
+            "          printf '%s\\n' \"$EXPECTED_SHA\" > \"$RECEIPT/source-sha.txt\"",
+            "          sha256sum \"$APK\" > \"$RECEIPT/apk-sha256.txt\"",
+        ])
+        self.assertEqual(lab_upload.rstrip().splitlines(), [
+            "name: Upload unconfigured memory lab candidate and receipt",
+            "        if: success() && github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'feat/android-memory-v0'",
+            "        uses: actions/upload-artifact@v4",
+            "        with:",
+            "          name: andy-memory-lab-unconfigured-${{ github.event.pull_request.head.sha }}",
+            "          path: |",
+            "            app/build/outputs/apk/lab/app-lab.apk",
+            "            ${{ runner.temp }}/andy-memory-lab-receipt/",
+            "          retention-days: 7",
+            "          if-no-files-found: error",
+        ])
+        self.assertLess(job.index(self.step(job, 'Build and test exact candidate')),
+                        job.index(lab_build))
+        self.assertLess(job.index(lab_build), job.index(lab_upload))
+        # Exempt only the literal SHA binding, not other env blocks or variables.
+        job_without_lab_sha_env = job.replace(
+            '        env:\n'
+            '          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}\n', '', 1)
+        self.assertNotIn('env:', job_without_lab_sha_env)
         self.assertIn('uses: actions/upload-artifact@v4', upload)
         self.assert_step_condition(upload,
                                    "success() && steps.android_project.outputs.present == 'true'")
@@ -778,7 +828,7 @@ sudo() {
         self.assertNotRegex(job, r'\$\{\{\s*secrets\b|:\s*write(?:-all)?\b')
         for forbidden in ('GH_TOKEN', 'GITHUB_TOKEN', 'signing', 'deploy', 'publish',
                           'id-token', 'ssh', 'note', 'self-hosted', 'attention-router',
-                          'BASH_ENV', 'PYTHONPATH', 'environment:', 'env:', 'cache:',
+                          'BASH_ENV', 'PYTHONPATH', 'environment:', 'cache:',
                           'GOOGLE_', 'google account', 'gcloud ', 'curl ', 'wget '):
             self.assertNotIn(forbidden, job)
 
@@ -866,6 +916,35 @@ sudo() {
         for index, mutation in enumerate(mutations):
             with self.subTest(mutation=index), self.assertRaises(AssertionError):
                 self.assert_android_build_job(mutation)
+
+    def test_memory_lab_build_rejects_scope_and_artifact_mutations(self):
+        text = self.workflow()
+        self.assert_android_build_job(text)
+        replacements = [
+            ("github.event.pull_request.head.repo.full_name == github.repository && ", ""),
+            ("github.event.pull_request.head.ref == 'feat/android-memory-v0'", "github.event.pull_request.head.ref != 'feat/android-memory-v0'"),
+            ("EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}", "EXPECTED_SHA: ${{ github.sha }}"),
+            ("EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}", "EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}\n          OTHER: synthetic"),
+            ("test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"", "true"),
+            (":app:testLabUnitTest :app:assembleLab", ":app:assembleLab"),
+            ("-PlabMemoryScopeRef= ", "-PlabMemoryScopeRef=synthetic "),
+            ("-PlabAttentionRouterBaseUrl= ", "-PlabAttentionRouterBaseUrl=https://synthetic.invalid "),
+            ("-PlabGoogleWebClientId= ", "-PlabGoogleWebClientId=synthetic "),
+            ("io.github.escossio.andy.lab", "io.github.escossio.andy"),
+            ("application-label:'Andy Lab'", "application-label:'Andy'"),
+            ("\"$TOOLS/apksigner\" verify --print-certs \"$APK\"", "true"),
+            ("sha256sum \"$APK\"", "true"),
+            ("andy-memory-lab-unconfigured-${{ github.event.pull_request.head.sha }}", "andy-memory-lab"),
+            ("            app/build/outputs/apk/lab/app-lab.apk", "            app/**"),
+            ("            ${{ runner.temp }}/andy-memory-lab-receipt/", "            ${{ runner.temp }}/"),
+            ("          retention-days: 7", "          retention-days: 90"),
+            ("          if-no-files-found: error", "          if-no-files-found: warn"),
+        ]
+        for original, modified in replacements:
+            with self.subTest(original=original, modified=modified):
+                self.assertIn(original, text)
+                with self.assertRaises(AssertionError):
+                    self.assert_android_build_job(text.replace(original, modified, 1))
 
     def test_android_build_rejects_sdkmanager_path_mutations(self):
         text = self.workflow()
