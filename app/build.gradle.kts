@@ -29,6 +29,15 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     }
 
+    buildTypes {
+        create("lab") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-lab"
+            matchingFallbacks += listOf("debug")
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -58,3 +67,4 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
